@@ -134,7 +134,8 @@ User script:
 def pixabay_search(api_key, query):
     params = {"key": api_key, "q": query, "per_page": 8, "safesearch": "true"}
     r = requests.get(PIXABAY_VIDEO_API, params=params, timeout=35)
-    r.raise_for_status()
+    if not r.ok:
+        raise ValueError(f"Pixabay API error {r.status_code}: {r.text[:500]}")
     hits = r.json().get("hits", [])
     if not hits:
         # Try a simplified query if no clips matched.
