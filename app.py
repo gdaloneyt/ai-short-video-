@@ -287,7 +287,7 @@ with right:
     target_seconds = st.slider("Approx. video length (seconds)", 15, 60, 30, 5)
     scene_limit = st.slider("Maximum scenes", 3, 12, 7)
 
-model = st.text_input("Gemini model", value="gemini-2.5-flash",
+model = st.text_input("Gemini model", value="gemini-3.8-flash",
     help="If this model is not enabled for your API key, enter a model available in your Google AI Studio account.")
 music_upload = st.file_uploader("Optional: upload background music you own or are licensed to use",
                                 type=["mp3", "wav", "m4a"])
