@@ -1,55 +1,47 @@
-# AI Shorts Generator PRO
+# Roblox-Style AI Shorts Studio
 
-A Streamlit app that turns a user-provided script into a vertical MP4 short.
+A Streamlit starter app that turns a Hindi story into a short-form video workflow:
+1. Gemini creates a scene plan and Pixabay search terms.
+2. Pixabay API finds video clips for each scene.
+3. gTTS creates Hindi narration.
+4. FFmpeg crops clips to 1080x1920, mixes optional uploaded BGM, and burns subtitles.
+5. Download the finished MP4.
 
-## Features
-- Gemini breaks the script into scenes and creates searchable visual prompts/captions.
-- Pixabay Video API searches for relevant stock clips.
-- Edge TTS creates narration.
-- Captions are burned into 9:16 video scenes.
-- Optional user-supplied licensed music is mixed quietly under narration.
-- Exports an MP4 suitable for Shorts/Reels.
+## Important limitation
+This project assembles matching stock footage; it does **not** generate new, original Roblox 3D character animation from text. For true generated 3D animation, connect a dedicated text-to-video/3D generation API. The app is structured so this can be added later.
 
-## API keys
-You need:
-1. Gemini API key from [Google AI Studio](https://aistudio.google.com/app/apikey)
-2. Pixabay API key from [Pixabay API](https://pixabay.com/api/docs/)
+## GitHub files
+Upload all files in this ZIP to the root of your existing repository:
+- `app.py`
+- `requirements.txt`
+- `packages.txt`
+- `.streamlit/config.toml`
+- `README.md`
+- `.gitignore`
 
-Do not commit API keys to GitHub.
+## Streamlit Community Cloud setup
+1. Push these files to the `main` branch of your repository.
+2. In Streamlit Community Cloud, open your app and choose **Reboot** (or redeploy).
+3. The app reads API keys from sidebar fields. For persistent secrets, open **App settings → Secrets** and add:
 
-### Local run
-Install Python 3.10+ then:
+```toml
+GEMINI_API_KEY = "your_gemini_api_key"
+PIXABAY_API_KEY = "your_pixabay_api_key"
+GEMINI_MODEL = "gemini-2.5-flash"
+```
+
+4. Open the app URL, paste a short Hindi story, click **Generate AI scene plan**, review it, upload an MP3/WAV background track if wanted, then click **Create final 9:16 video**.
+
+## Local run
+Python 3.10+ recommended. Install FFmpeg on your computer, then:
 
 ```bash
-python -m venv .venv
-# Windows: .venv\Scripts\activate
-# macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
 streamlit run app.py
 ```
 
-Paste the API keys in the app sidebar.
-
-### Streamlit Community Cloud
-1. Push the project files to a GitHub repository.
-2. Deploy `app.py` at [Streamlit Community Cloud](https://share.streamlit.io/).
-3. Open app settings → Secrets and add:
-
-```toml
-GEMINI_API_KEY = "your_gemini_key"
-PIXABAY_API_KEY = "your_pixabay_key"
-```
-
-4. Reboot the app.
-
-## Important notes
-- The app searches Pixabay videos and downloads selected clips for rendering. Pixabay asks API users to cache results for 24 hours, avoid systematic mass downloads, and show attribution when results are displayed. This app makes a small number of user-triggered searches and shows source links after generation. Read [Pixabay API terms/docs](https://pixabay.com/api/docs/) and the license for every asset before publishing.
-- Gemini API quotas and pricing depend on your account/model. The API is not guaranteed to be unlimited or free.
-- Edge TTS requires internet access; voice availability can change.
-- Free hosting resources/time limits may make longer or high-resolution renders fail. For longer projects, run locally or use a machine with FFmpeg and more memory.
-- This starter uses hard cuts between scene clips with short fade-in/fade-out effects, not advanced beat-synced transitions.
-- Always review facts, subtitles, voice pronunciation, stock footage rights, and final output before publishing.
-- No automatic upload to YouTube or Instagram is included.
-
-## License
-MIT. See LICENSE.
+## Notes
+- Pixabay's public API provides video clips, not a general music-generation endpoint. This app therefore lets you upload your own background music.
+- Hindi narration uses gTTS and requires internet access.
+- Video searches may return stock clips that do not exactly match the storyboard. Review assets and licenses before publishing or monetizing.
+- Never commit API keys to GitHub. Use Streamlit Secrets or the sidebar.

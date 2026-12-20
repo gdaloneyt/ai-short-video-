@@ -1,325 +1,230 @@
-import io
 import os
 import re
 import json
-import math
-import tempfile
+import time
+import shutil
 import subprocess
+import tempfile
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import quote
 
 import requests
 import streamlit as st
+from gtts import gTTS
 from PIL import Image, ImageDraw, ImageFont
-import edge_tts
-from google import genai
 
-W, H, FPS = 1080, 1920, 30
-PIXABAY_VIDEO_API = "https://pixabay.com/api/videos/"
+APP_TITLE = "Roblox-Style AI Shorts Studio"
+PIXABAY_API = "https://pixabay.com/api/videos/"
+GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
 
-THEMES = {
-    "Cinematic": ((5, 12, 25), (20, 48, 80), (255, 255, 255)),
-    "Motivational": ((35, 10, 5), (135, 48, 15), (255, 242, 205)),
-    "Facts": ((4, 30, 35), (10, 95, 105), (245, 255, 255)),
-    "Horror": ((3, 2, 8), (55, 5, 25), (255, 230, 230)),
-    "Love": ((38, 8, 30), (135, 38, 75), (255, 240, 247)),
-    "Travel": ((3, 35, 55), (20, 105, 130), (245, 255, 255)),
-    "Business": ((8, 15, 32), (35, 55, 95), (255, 255, 255)),
-    "Gaming": ((12, 5, 35), (65, 20, 110), (255, 255, 255)),
-    "Nature": ((5, 35, 18), (35, 105, 55), (250, 255, 240)),
-    "Minimal": ((15, 18, 25), (55, 60, 72), (255, 255, 255)),
-}
+st.set_page_config(page_title=APP_TITLE, page_icon="🎬", layout="wide")
 
-def get_secret(name, typed):
-    if typed and typed.strip():
-        return typed.strip()
-    try:
-        return st.secrets.get(name, "")
-    except Exception:
-        return ""
+def ffmpeg_available():
+    return shutil.which("ffmpeg") is not None
 
-def run(cmd):
-    p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    if p.returncode:
-        raise RuntimeError(p.stderr[-2600:])
-    return p.stdout.strip()
-
-def ffmpeg_bin():
-    import imageio_ffmpeg
-    return imageio_ffmpeg.get_ffmpeg_exe()
-
-def font_file():
-    paths = [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf",
-        "C:/Windows/Fonts/arialbd.ttf",
-        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
-    ]
-    return next((p for p in paths if os.path.exists(p)), None)
-
-def make_caption(text, path, theme, style):
-    _, _, fg = THEMES[theme]
-    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    fp = font_file()
-    size = 66 if style == "Bold" else 56
-    font = ImageFont.truetype(fp, size) if fp else ImageFont.load_default()
-    # Split captions into short, phone-readable lines.
-    words = text.split()
-    lines, current = [], ""
-    for word in words:
-        trial = (current + " " + word).strip()
-        if d.textbbox((0, 0), trial, font=font, stroke_width=2)[2] <= 900:
-            current = trial
-        else:
-            if current:
-                lines.append(current)
-            current = word
-    if current:
-        lines.append(current)
-    lines = lines[:4]
-    line_h = size + 24
-    y = int(H * 0.70) - (len(lines) * line_h) // 2
-    top, bottom = y - 30, y + len(lines) * line_h + 22
-    d.rounded_rectangle((48, top, W-48, bottom), radius=30, fill=(0,0,0,165))
-    for i, line in enumerate(lines):
-        b = d.textbbox((0,0), line, font=font, stroke_width=2)
-        x = (W - (b[2]-b[0]))//2
-        d.text((x, y+i*line_h), line, font=font, fill=fg+(255,),
-               stroke_width=2, stroke_fill=(0,0,0,220))
-    img.save(path)
-
-def gemini_make_scenes(api_key, model, script, language, style, target_seconds, scene_limit):
-    client = genai.Client(api_key=api_key)
+def gemini_storyboard(script, api_key, model, scene_count, language):
     prompt = f"""
-You are a professional vertical short-video editor. Turn the user's script into a scene plan.
-Return ONLY valid JSON with this exact shape:
+You are a short-form video director. Turn the user's story into exactly {scene_count} short visual scenes.
+Narration language: {language}.
+Visual direction: colorful blocky Roblox-inspired 3D game world, expressive block characters,
+cinematic camera angles, bright lighting, family-friendly, vertical 9:16.
+Return ONLY valid JSON in this exact shape:
 {{
   "title": "short title",
   "scenes": [
-    {{"narration":"exact words to speak for this scene", "visual_query":"2-5 simple English Pixabay video search keywords", "caption":"short readable on-screen caption"}}
+    {{"narration":"one short spoken sentence in {language}",
+      "pixabay_query":"2 to 5 simple English search keywords for a matching video clip",
+      "visual_prompt":"one concise visual description for a Roblox-inspired 3D scene"}}
   ]
 }}
-Rules:
-- Preserve the user's meaning; do not invent factual claims.
-- Split into at most {scene_limit} scenes, with natural pacing for about {target_seconds} seconds total.
-- narration must be in {language}; visual_query must be in simple English.
-- Keep each caption short (ideally 3-8 words), suitable for a phone screen.
-- Match the visual mood of {style}.
-- Every scene must have a concrete, searchable visual_query.
-User script:
+Do not include markdown fences. Keep narration faithful to the user's story.
+USER STORY:
 {script}
 """
-    response = client.models.generate_content(
-        model=model,
-        contents=prompt,
-        config={"response_mime_type": "application/json", "temperature": 0.4}
-    )
-    raw = response.text or ""
-    data = json.loads(raw)
-    scenes = data.get("scenes", [])
+    url = GEMINI_ENDPOINT.format(model=quote(model, safe=""), key=api_key)
+    r = requests.post(url, json={"contents":[{"parts":[{"text":prompt}]}],
+                                 "generationConfig":{"temperature":0.7, "responseMimeType":"application/json"}},
+                      timeout=90)
+    r.raise_for_status()
+    data = r.json()
+    text = data["candidates"][0]["content"]["parts"][0]["text"]
+    text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.I|re.M).strip()
+    result = json.loads(text)
+    scenes = result.get("scenes", [])
     if not scenes:
-        raise ValueError("Gemini returned no scenes. Try a shorter or clearer script.")
-    cleaned = []
-    for item in scenes[:scene_limit]:
-        narration = str(item.get("narration", "")).strip()
-        query = str(item.get("visual_query", "")).strip()
-        caption = str(item.get("caption", narration)).strip()
-        if narration and query:
-            cleaned.append({"narration": narration, "visual_query": query[:90], "caption": caption[:120]})
-    if not cleaned:
-        raise ValueError("Gemini's scene plan was empty. Please retry.")
-    return {"title": str(data.get("title", "AI Short")), "scenes": cleaned}
+        raise ValueError("Gemini ne koi scenes return nahi kiye.")
+    return result
 
-def pixabay_search(api_key, query):
-    params = {"key": api_key, "q": query, "per_page": 8, "safesearch": "true"}
-    r = requests.get(PIXABAY_VIDEO_API, params=params, timeout=35)
-    if not r.ok:
-        raise ValueError(f"Pixabay API error {r.status_code}: {r.text[:500]}")
+def pixabay_video(query, api_key):
+    params = {"key": api_key, "q": query, "per_page": 10, "safesearch": "true",
+              "video_type": "all", "min_width": 480}
+    r = requests.get(PIXABAY_API, params=params, timeout=40)
+    r.raise_for_status()
     hits = r.json().get("hits", [])
     if not hits:
-        # Try a simplified query if no clips matched.
-        simple = " ".join(query.split()[:2])
-        if simple and simple.lower() != query.lower():
-            params["q"] = simple
-            r = requests.get(PIXABAY_VIDEO_API, params=params, timeout=35)
-            r.raise_for_status()
-            hits = r.json().get("hits", [])
-    if not hits:
-        return None, None
-    # Prefer medium landscape footage: reliable size and faster download.
+        return None
+    # Prefer a landscape/high-resolution MP4; final render will crop to vertical.
     for hit in hits:
-        vids = hit.get("videos", {})
-        for quality in ("medium", "large", "small", "tiny"):
-            url = vids.get(quality, {}).get("url")
-            if url:
-                return url, hit.get("pageURL", "https://pixabay.com/")
-    return None, None
+        videos = hit.get("videos", {})
+        for size in ("large", "medium", "small", "tiny"):
+            item = videos.get(size)
+            if item and item.get("url"):
+                return item["url"]
+    return None
 
-def download_file(url, path, max_mb=100):
-    with requests.get(url, stream=True, timeout=(20, 90)) as r:
+def download_file(url, path):
+    with requests.get(url, stream=True, timeout=90) as r:
         r.raise_for_status()
-        total = 0
         with open(path, "wb") as f:
-            for chunk in r.iter_content(1024 * 512):
-                if not chunk:
-                    continue
-                total += len(chunk)
-                if total > max_mb * 1024 * 1024:
-                    raise ValueError("A Pixabay clip exceeded the configured download size limit.")
-                f.write(chunk)
+            for chunk in r.iter_content(1024 * 256):
+                if chunk:
+                    f.write(chunk)
 
-async def make_tts(text, voice, rate, path):
-    await edge_tts.Communicate(text=text, voice=voice, rate=rate).save(str(path))
+def make_srt(lines, duration, out_path):
+    # Approximate subtitle timing based on sentence character lengths.
+    weights = [max(1, len(x)) for x in lines]
+    total = sum(weights)
+    cursor = 0.0
+    def stamp(seconds):
+        ms = int(round(seconds * 1000))
+        h, ms = divmod(ms, 3600000)
+        m, ms = divmod(ms, 60000)
+        s, ms = divmod(ms, 1000)
+        return f"{h:02}:{m:02}:{s:02},{ms:03}"
+    with open(out_path, "w", encoding="utf-8") as f:
+        for i, line in enumerate(lines, 1):
+            seg = duration * weights[i-1] / total
+            start, end = cursor, min(duration, cursor + seg)
+            f.write(f"{i}\n{stamp(start)} --> {stamp(end)}\n{line.strip()}\n\n")
+            cursor = end
 
-def audio_duration(ffmpeg, path):
-    # ffprobe is normally alongside imageio-ffmpeg's binary.
-    probe = str(Path(ffmpeg).with_name("ffprobe"))
-    if os.name == "nt":
-        probe += ".exe"
-    if os.path.exists(probe):
-        out = run([probe, "-v", "error", "-show_entries", "format=duration",
-                   "-of", "default=noprint_wrappers=1:nokey=1", str(path)])
-        return max(1.0, float(out))
-    p = subprocess.run([ffmpeg, "-i", str(path)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    m = re.search(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)", p.stderr)
-    if not m:
-        raise RuntimeError("Could not read generated voice duration.")
-    return max(1.0, int(m.group(1))*3600 + int(m.group(2))*60 + float(m.group(3)))
+def render_video(clips, voice_path, music_path, subtitle_path, output_path, music_volume=0.16):
+    # Normalize clips, crop to 9:16, concatenate, then add Hindi narration + optional music.
+    list_path = output_path.parent / "clips.txt"
+    with open(list_path, "w", encoding="utf-8") as f:
+        for clip in clips:
+            f.write("file '" + str(clip).replace("'", "'\\''") + "'\n")
+    normalized = output_path.parent / "normalized.mp4"
+    vf = "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=30,format=yuv420p"
+    cmd1 = ["ffmpeg","-y","-f","concat","-safe","0","-i",str(list_path),
+            "-vf",vf,"-an","-c:v","libx264","-preset","veryfast","-crf","23",str(normalized)]
+    subprocess.run(cmd1, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    # Voice is the primary audio. Optional uploaded music is mixed quietly underneath.
+    if music_path:
+        cmd2 = ["ffmpeg","-y","-i",str(normalized),"-i",str(voice_path),"-stream_loop","-1","-i",str(music_path),
+                "-filter_complex",f"[1:a]volume=1.0[voice];[2:a]volume={music_volume}[music];[voice][music]amix=inputs=2:duration=first:dropout_transition=2[a]",
+                "-map","0:v:0","-map","[a]","-vf",f"subtitles={subtitle_path.as_posix()}:force_style='FontSize=18,PrimaryColour=&H0000FFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=3,Shadow=1,Alignment=2,MarginV=150'",
+                "-c:v","libx264","-preset","veryfast","-crf","22","-c:a","aac","-b:a","192k","-shortest",str(output_path)]
+    else:
+        cmd2 = ["ffmpeg","-y","-i",str(normalized),"-i",str(voice_path),
+                "-map","0:v:0","-map","1:a:0","-vf",f"subtitles={subtitle_path.as_posix()}:force_style='FontSize=18,PrimaryColour=&H0000FFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=3,Shadow=1,Alignment=2,MarginV=150'",
+                "-c:v","libx264","-preset","veryfast","-crf","22","-c:a","aac","-b:a","192k","-shortest",str(output_path)]
+    subprocess.run(cmd2, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
-def render_scene(ffmpeg, clip, voice, caption, out, duration, theme, cap_style):
-    # Fill vertical canvas, add gentle zoom, captions, and soft fade transitions.
-    vf = (
-        f"scale={W}:{H}:force_original_aspect_ratio=increase,"
-        f"crop={W}:{H},"
-        f"zoompan=z='min(zoom+0.00035,1.08)':d=1:s={W}x{H}:fps={FPS},"
-        f"fade=t=in:st=0:d=0.35,fade=t=out:st={max(0.35,duration-0.35):.3f}:d=0.35,"
-        f"format=yuv420p"
-    )
-    run([ffmpeg, "-y", "-stream_loop", "-1", "-i", str(clip), "-i", str(voice),
-         "-loop", "1", "-i", str(caption), "-t", f"{duration:.3f}",
-         "-filter_complex", f"[0:v]{vf}[v];[v][2:v]overlay=0:0:shortest=1[vout]",
-         "-map", "[vout]", "-map", "1:a", "-r", str(FPS), "-c:v", "libx264",
-         "-preset", "veryfast", "-crf", "23", "-c:a", "aac", "-b:a", "160k",
-         "-shortest", str(out)])
-
-def make_music_mix(ffmpeg, silent_video, music_file, output):
-    # Keep narration audible; music is mixed quietly under the voice.
-    run([ffmpeg, "-y", "-i", str(silent_video), "-stream_loop", "-1", "-i", str(music_file),
-         "-filter_complex", "[1:a]volume=0.13[m];[0:a][m]amix=inputs=2:duration=first:dropout_transition=2[a]",
-         "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac",
-         "-b:a", "192k", "-shortest", "-movflags", "+faststart", str(output)])
-
-def build_short(api_key, gemini_key, model, script, language, style, target_seconds,
-                scene_limit, voice, rate, caption_style, music_upload, progress):
-    import asyncio
-    ffmpeg = ffmpeg_bin()
-    with tempfile.TemporaryDirectory() as tmp:
-        wd = Path(tmp)
-        plan = gemini_make_scenes(gemini_key, model, script, language, style, target_seconds, scene_limit)
-        scenes = plan["scenes"]
-        progress(0.12, f"Gemini planned {len(scenes)} scenes.")
-        scene_outputs, sources = [], []
-        for i, scene in enumerate(scenes):
-            progress(0.15 + 0.70 * i / max(1, len(scenes)), f"Finding footage: {scene['visual_query']}")
-            url, source_page = pixabay_search(api_key, scene["visual_query"])
-            if not url:
-                raise RuntimeError(f"No Pixabay video found for scene: {scene['visual_query']}. Edit this search query and retry.")
-            clip = wd / f"clip_{i:02d}.mp4"
-            download_file(url, clip)
-            sources.append(source_page or "https://pixabay.com/")
-            voice_file = wd / f"voice_{i:02d}.mp3"
-            asyncio.run(make_tts(scene["narration"], voice, rate, voice_file))
-            duration = audio_duration(ffmpeg, voice_file) + 0.25
-            cap = wd / f"caption_{i:02d}.png"
-            make_caption(scene["caption"], cap, style, caption_style)
-            rendered = wd / f"scene_{i:02d}.mp4"
-            render_scene(ffmpeg, clip, voice_file, cap, rendered, duration, style, caption_style)
-            scene_outputs.append(rendered)
-
-        concat = wd / "concat.txt"
-        concat.write_text("".join(f"file '{p.as_posix()}'\n" for p in scene_outputs), encoding="utf-8")
-        joined = wd / "joined.mp4"
-        run([ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", str(concat),
-             "-c", "copy", "-movflags", "+faststart", str(joined)])
-        final = wd / "final.mp4"
-        if music_upload is not None:
-            music_path = wd / "music_upload"
-            music_path.write_bytes(music_upload.getvalue())
-            make_music_mix(ffmpeg, joined, music_path, final)
-        else:
-            run([ffmpeg, "-y", "-i", str(joined), "-c", "copy", "-movflags", "+faststart", str(final)])
-        result = final.read_bytes()
-        return result, plan, sources
-
-st.set_page_config(page_title="AI Shorts Generator PRO", page_icon="🎬", layout="wide")
-st.title("🎬 AI Shorts Generator PRO")
-st.caption("Gemini plans the scenes · Pixabay supplies footage · AI voice + captions · MP4 export")
+st.title("🎬 Roblox-Style AI Shorts Studio")
+st.caption("Hindi story → AI scene plan → Pixabay clips → Hindi voice → subtitles → vertical MP4")
 
 with st.sidebar:
-    st.header("🔐 API keys")
-    st.caption("Keys are used by this app session. Do not paste them into GitHub code.")
-    gemini_key_input = st.text_input("Gemini API key", type="password")
-    pixabay_key_input = st.text_input("Pixabay API key", type="password")
-    st.divider()
-    st.caption("You can also store keys in Streamlit Cloud → App settings → Secrets.")
+    st.header("API settings")
+    gemini_key = st.text_input("Gemini API key", value=os.getenv("GEMINI_API_KEY",""), type="password")
+    pixabay_key = st.text_input("Pixabay API key", value=os.getenv("PIXABAY_API_KEY",""), type="password")
+    model = st.text_input("Gemini model", value=os.getenv("GEMINI_MODEL","gemini-2.5-flash"))
+    scene_count = st.slider("Scenes", 3, 8, 5)
+    st.caption("Keys are used only for this app session. You can also add them in Streamlit Secrets.")
 
-gemini_key = get_secret("GEMINI_API_KEY", gemini_key_input)
-pixabay_key = get_secret("PIXABAY_API_KEY", pixabay_key_input)
+st.info("Note: This ZIP makes a working Shorts editor using AI story planning, Pixabay video clips and Hindi TTS. It does not magically create original 3D character animation from text. For that, connect a dedicated AI video-generation API later.")
 
-left, right = st.columns([1.3, 0.7])
-with left:
-    script = st.text_area("Paste your script", height=270,
-        placeholder="Yahan apni Hindi, Hinglish ya English script paste karo...")
-with right:
-    style = st.selectbox("Video style", list(THEMES.keys()))
-    language = st.selectbox("Script / voice language", ["Hindi", "Hinglish", "English"])
-    voice_options = {
-        "Hindi Female": "hi-IN-SwaraNeural",
-        "Hindi Male": "hi-IN-MadhurNeural",
-        "Indian English Female": "en-IN-NeerjaNeural",
-        "Indian English Male": "en-IN-PrabhatNeural",
-        "US English Female": "en-US-AriaNeural",
-        "US English Male": "en-US-AndrewNeural",
-    }
-    voice_label = st.selectbox("AI voice", list(voice_options.keys()))
-    rate = st.select_slider("Voice speed", options=["-15%", "-5%", "+0%", "+10%", "+20%"], value="+0%")
-    caption_style = st.radio("Caption style", ["Bold", "Clean"], horizontal=True)
-    target_seconds = st.slider("Approx. video length (seconds)", 15, 60, 30, 5)
-    scene_limit = st.slider("Maximum scenes", 3, 12, 7)
+script = st.text_area("Apni story / script Hindi mein paste karo", height=180,
+                      placeholder="Ek din Roblox city mein ek ladka...")
+music_file = st.file_uploader("Background music upload karo (optional MP3/WAV)", type=["mp3","wav","m4a","ogg"])
+music_volume = st.slider("BGM volume", 0.05, 0.40, 0.16, 0.01)
 
-model = st.text_input("Gemini model", value="gemini-3.8-flash",
-    help="If this model is not enabled for your API key, enter a model available in your Google AI Studio account.")
-music_upload = st.file_uploader("Optional: upload background music you own or are licensed to use",
-                                type=["mp3", "wav", "m4a"])
+if "storyboard" not in st.session_state:
+    st.session_state.storyboard = None
 
-st.warning("Pixabay API usage rules apply. The app searches a limited number of clips per scene and credits Pixabay below the video. Check each clip's license and suitability before publishing.")
-if st.button("🚀 Generate PRO Short", type="primary", use_container_width=True):
+col1, col2 = st.columns([1,1])
+with col1:
+    generate_plan = st.button("✨ Generate AI scene plan", type="primary", use_container_width=True)
+with col2:
+    build_video = st.button("🎥 Create final 9:16 video", use_container_width=True)
+
+if generate_plan:
     if not script.strip():
-        st.error("Pehle apni script paste karo.")
-    elif not gemini_key or not pixabay_key:
-        st.error("Gemini aur Pixabay dono API keys enter karo, ya Streamlit Secrets mein add karo.")
+        st.error("Pehle apni story likho.")
+    elif not gemini_key:
+        st.error("Gemini API key sidebar mein paste karo.")
     else:
-        bar = st.progress(0)
-        status = st.empty()
-        def progress(value, message):
-            bar.progress(min(1.0, max(0.0, value)))
-            status.write(message)
         try:
-            with st.spinner("AI video ban raha hai. Script aur clips ke hisaab se kuch minute lag sakte hain..."):
-                video_bytes, plan, sources = build_short(
-                    pixabay_key, gemini_key, model, script, language, style, target_seconds,
-                    scene_limit, voice_options[voice_label], rate, caption_style, music_upload, progress
-                )
-            st.success("Tera AI Short ready hai! 🎉")
-            st.video(video_bytes)
-            st.download_button("⬇️ Download Full HD MP4", video_bytes, "ai_shorts_pro.mp4",
-                               "video/mp4", use_container_width=True)
-            with st.expander("Gemini scene plan"):
-                st.json(plan)
-            with st.expander("Pixabay footage credits / source pages"):
-                st.markdown("\n".join(f"- [Pixabay clip {i+1}]({u})" for i, u in enumerate(sources)))
-        except Exception as exc:
-            st.error("Video generation mein problem aayi.")
-            st.code(str(exc))
-            st.info("Try a shorter script, fewer scenes, or simpler visual keywords. Check that both API keys are valid and your hosting has enough time and memory.")
+            with st.spinner("Gemini story ko scenes mein convert kar raha hai..."):
+                st.session_state.storyboard = gemini_storyboard(script, gemini_key, model, scene_count, "Hindi")
+            st.success("Scene plan ready!")
+        except Exception as e:
+            st.error(f"Scene plan error: {e}")
+
+if st.session_state.storyboard:
+    st.subheader(st.session_state.storyboard.get("title","Your story"))
+    for scene in st.session_state.storyboard["scenes"]:
+        with st.expander(f"Scene {scene.get('n','')} — {scene.get('pixabay_query','')}"):
+            st.write("**Hindi voice:**", scene.get("narration",""))
+            st.write("**3D visual idea:**", scene.get("visual_prompt",""))
+            st.write("**Stock search:**", scene.get("pixabay_query",""))
+
+if build_video:
+    if not st.session_state.storyboard:
+        st.error("Pehle AI scene plan generate karo.")
+    elif not pixabay_key:
+        st.error("Pixabay API key sidebar mein paste karo.")
+    elif not ffmpeg_available():
+        st.error("FFmpeg nahi mila. Streamlit Cloud par packages.txt upload karke app redeploy karo.")
+    else:
+        work = Path(tempfile.mkdtemp(prefix="shorts_"))
+        try:
+            scenes = st.session_state.storyboard["scenes"]
+            narration = [s.get("narration","").strip() for s in scenes if s.get("narration","").strip()]
+            if not narration:
+                raise ValueError("Scene narration khaali hai.")
+            clip_paths = []
+            progress = st.progress(0)
+            status = st.empty()
+            for i, scene in enumerate(scenes, 1):
+                q = scene.get("pixabay_query") or "colorful 3d game animation"
+                status.write(f"Pixabay par scene {i}/{len(scenes)} ke liye clip dhoondh rahe hain: {q}")
+                url = pixabay_video(q, pixabay_key)
+                if not url:
+                    # A broad fallback search for game-like footage.
+                    url = pixabay_video("3d animation cartoon game", pixabay_key)
+                if not url:
+                    raise ValueError(f"Pixabay par clip nahi mila: {q}. Search keywords edit karke dobara try karo.")
+                clip = work / f"scene_{i:02}.mp4"
+                download_file(url, clip)
+                clip_paths.append(clip)
+                progress.progress(i / (len(scenes) + 2))
+            status.write("Hindi voice bana rahe hain...")
+            voice_path = work / "hindi_voice.mp3"
+            gTTS(text=" ".join(narration), lang="hi", slow=False).save(str(voice_path))
+            from mutagen.mp3 import MP3
+            duration = MP3(str(voice_path)).info.length
+            srt = work / "captions.srt"
+            make_srt(narration, duration, srt)
+            music_path = None
+            if music_file is not None:
+                music_path = work / ("bgm" + Path(music_file.name).suffix)
+                music_path.write_bytes(music_file.getvalue())
+            output = work / "roblox_style_hindi_shorts.mp4"
+            status.write("Final vertical video render ho rahi hai...")
+            render_video(clip_paths, voice_path, music_path, srt, output, music_volume)
+            progress.progress(1.0)
+            status.success("Video ready! 🎉")
+            st.video(str(output))
+            st.download_button("⬇️ Download MP4", data=output.read_bytes(),
+                               file_name="roblox_style_hindi_shorts.mp4", mime="video/mp4")
+            st.caption("Pixabay clips and uploaded music are subject to their respective licenses/terms. Check each asset's license before commercial use.")
+        except subprocess.CalledProcessError as e:
+            st.error("FFmpeg rendering failed. Streamlit logs mein detail check karo. " + str(e))
+        except Exception as e:
+            st.error(f"Video generation error: {e}")
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+st.divider()
+st.caption("Tip: Short 30–45 second story aur 5 scenes se shuru karo. Better matching clips ke liye scene search keywords English mein rakho.")
