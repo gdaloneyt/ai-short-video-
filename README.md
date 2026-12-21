@@ -1,6 +1,22 @@
-# Free Roblox-Style Hindi Shorts Generator
-Upload these files to the root of your GitHub repo. Set Streamlit main file to `app.py`, then reboot.
+# Roblox Audio Animator
 
-This free starter generates simple procedural block-game animated scenes, Hindi gTTS narration, scene captions and optional uploaded background music. It needs FFmpeg (installed by `packages.txt`). No Gemini or Pixabay API key is required.
+A free, browser-based audio-to-animation starter project. No API key or backend required.
 
-Important: This is not a text-to-video model and does not reproduce the exact Roblox engine or original game assets. Output is 720x1280 vertical. gTTS needs internet. Upload only music you have rights to use.
+## Run it
+1. Upload these files to a GitHub repository.
+2. Open **Settings → Pages**.
+3. Under **Build and deployment**, choose **Deploy from a branch**.
+4. Select branch `main` and folder `/ (root)`, then Save.
+5. Open the GitHub Pages URL on Chrome, choose an audio file, and tap **Generate & Record**.
+
+## What it does
+- Runs locally in the browser.
+- Uses Web Audio frequency analysis to animate an original blocky, Roblox-inspired avatar.
+- Records the canvas and audio together as a `.webm` video.
+- Does not need Gemini, Pixabay, or any API key.
+
+## Notes / limitations
+- This is a procedural starter: it creates beat-reactive character movement, not a full AI-generated story or detailed Roblox game scene.
+- WebM recording support depends on the browser. Chrome is recommended.
+- Keep the tab open until recording finishes.
+- Three.js is loaded from jsDelivr, so an internet connection is needed to load the 3D renderer; no API key is needed.

@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Roblox Audio Animator</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101522;color:#f4f6ff;font-family:Arial,sans-serif}
+header{padding:16px 18px;background:#171f31;border-bottom:1px solid #2b3650}
+h1{font-size:21px;margin:0 0 5px}header p{margin:0;color:#aebbd3;font-size:13px}
+main{max-width:1000px;margin:auto;padding:16px}
+.panel{background:#192338;border:1px solid #2b3a58;border-radius:14px;padding:14px;margin-bottom:14px}
+#stage{width:100%;height:min(58vh,520px);min-height:280px;display:block;background:#0b1020;border-radius:10px;overflow:hidden}
+.controls{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+button,.filelabel{border:0;border-radius:10px;padding:13px 12px;background:#596ef5;color:white;font-weight:700;font-size:14px;text-align:center;cursor:pointer}
+button:disabled{opacity:.45;cursor:not-allowed}.secondary{background:#34445f}
+input[type=file]{display:none}.filelabel{display:block;background:#34445f}
+audio{width:100%;margin-top:12px}
+.status{font-size:13px;color:#b9c8e2;line-height:1.5;margin-top:10px}
+.small{font-size:12px;color:#91a2c2;line-height:1.5}
+@media(max-width:560px){.controls{grid-template-columns:1fr}h1{font-size:19px}}
+</style>
+</head>
+<body>
+<header><h1>🎮 Roblox Audio Animator</h1><p>Upload a song or voice clip and create a beat-reactive block-character animation — no API key.</p></header>
+<main>
+ <section class="panel">
+  <canvas id="stage"></canvas>
+  <div class="status" id="status">1. Upload audio. 2. Tap Generate & Record. Keep this page open while it renders.</div>
+ </section>
+ <section class="panel">
+  <label class="filelabel" for="audioFile">📁 Choose audio file</label>
+  <input id="audioFile" type="file" accept="audio/*">
+  <audio id="audio" controls></audio>
+  <div class="controls" style="margin-top:12px">
+   <button id="generate">▶ Generate & Record</button>
+   <button id="stop" class="secondary" disabled>■ Stop & Save</button>
+  </div>
+  <p class="small">The animation is generated locally in your browser. Export is WebM because MP4 recording is not supported by every mobile browser. You can convert WebM to MP4 later if needed.</p>
+ </section>
+</main>
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+
+const canvas=document.querySelector('#stage');
+const statusEl=document.querySelector('#status');
+const fileInput=document.querySelector('#audioFile');
+const audio=document.querySelector('#audio');
+const generate=document.querySelector('#generate');
+const stop=document.querySelector('#stop');
+
+let scene,camera,renderer,clock,character,head,arms=[],legs=[],torso;
+let audioCtx, analyser, source, dataArray, recorder, chunks=[], raf=0, recording=false;
+let audioURL=null;
+
+function setStatus(t){statusEl.textContent=t}
+function init(){
+ scene=new THREE.Scene(); scene.background=new THREE.Color(0x0b1020);
+ scene.fog=new THREE.Fog(0x0b1020,12,28);
+ camera=new THREE.PerspectiveCamera(45,1,.1,100); camera.position.set(5,4.2,8); camera.lookAt(0,1.2,0);
+ renderer=new THREE.WebGLRenderer({canvas,antialias:true,preserveDrawingBuffer:true});
+ renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+ renderer.shadowMap.enabled=true; renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+ scene.add(new THREE.HemisphereLight(0xb8d7ff,0x20243b,2));
+ const light=new THREE.DirectionalLight(0xffffff,2.5); light.position.set(4,8,5); light.castShadow=true; scene.add(light);
+ const floor=new THREE.Mesh(new THREE.PlaneGeometry(200,200),new THREE.MeshStandardMaterial({color:0x202c43,roughness:.9}));
+ floor.rotation.x=-Math.PI/2; floor.position.y=-.04; floor.receiveShadow=true; scene.add(floor);
+ const grid=new THREE.GridHelper(30,30,0x52658a,0x293a57); grid.position.y=-.02; scene.add(grid);
+ // Simple blocky, original Roblox-inspired avatar
+ character=new THREE.Group(); scene.add(character);
+ const skin=new THREE.MeshStandardMaterial({color:0xffc58e,roughness:.8});
+ const shirt=new THREE.MeshStandardMaterial({color:0x3978ff,roughness:.8});
+ const pants=new THREE.MeshStandardMaterial({color:0x273b68,roughness:.9});
+ const dark=new THREE.MeshStandardMaterial({color:0x171b29});
+ function block(w,h,d,mat,x,y,z){const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat);m.position.set(x,y,z);m.castShadow=true;m.receiveShadow=true;character.add(m);return m}
+ torso=block(.85,1.05,.42,shirt,0,1.65,0);
+ head=block(.72,.72,.72,skin,0,2.55,0);
+ // hair cap
+ block(.76,.18,.76,dark,0,2.98,0);
+ // simple eyes on front
+ block(.07,.07,.025,dark,-.16,2.61,.37); block(.07,.07,.025,dark,.16,2.61,.37);
+ const la=block(.28,.95,.32,skin,-.62,1.7,0), ra=block(.28,.95,.32,skin,.62,1.7,0);
+ arms=[la,ra];
+ const ll=block(.34,.95,.38,pants,-.23,.65,0), rl=block(.34,.95,.38,pants,.23,.65,0);
+ legs=[ll,rl];
+ // pivot-ish animation around shoulders/hips
+ arms[0].geometry.translate(0,-.35,0); arms[0].position.y=2.05;
+ arms[1].geometry.translate(0,-.35,0); arms[1].position.y=2.05;
+ legs[0].geometry.translate(0,.35,0); legs[0].position.y=.65;
+ legs[1].geometry.translate(0,.35,0); legs[1].position.y=.65;
+ // floating stage lights
+ for(let i=0;i<18;i++){const a=i/18*Math.PI*2;const orb=new THREE.Mesh(new THREE.SphereGeometry(.07,12,8),new THREE.MeshBasicMaterial({color:i%2?0x52d8ff:0xff62bc}));orb.position.set(Math.cos(a)*3.2,1.2+Math.sin(i*2)*.6,Math.sin(a)*2);scene.add(orb)}
+ clock=new THREE.Clock(); resize(); window.addEventListener('resize',resize); animate();
+}
+function resize(){if(!renderer)return;const w=canvas.clientWidth,h=canvas.clientHeight;renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix()}
+function animate(){
+ raf=requestAnimationFrame(animate);
+ const t=clock.getElapsedTime();
+ let level=0;
+ if(analyser && dataArray){analyser.getByteFrequencyData(dataArray);let sum=0;for(let i=0;i<dataArray.length;i++)sum+=dataArray[i];level=(sum/dataArray.length)/255}
+ const pulse=level*2.2;
+ character.position.y=Math.abs(Math.sin(t*5))*(.08+pulse*.28);
+ character.rotation.y=Math.sin(t*.8)*.24+Math.sin(t*2)*pulse*.18;
+ torso.rotation.z=Math.sin(t*5)*(.06+pulse*.15);
+ head.rotation.y=Math.sin(t*2.1)*.16;
+ arms[0].rotation.z=Math.sin(t*6)*(.28+pulse*1.5);
+ arms[1].rotation.z=-Math.sin(t*6+.8)*(.28+pulse*1.5);
+ legs[0].rotation.x=Math.sin(t*6)*(.18+pulse*.9);
+ legs[1].rotation.x=-Math.sin(t*6)*(.18+pulse*.9);
+ camera.position.x=5+Math.sin(t*.35)*.6;camera.position.y=4.2+Math.sin(t*1.4)*pulse*.5;camera.lookAt(0,1.4,0);
+ renderer.render(scene,camera);
+}
+init();
+
+fileInput.addEventListener('change',()=>{
+ const f=fileInput.files?.[0]; if(!f)return;
+ if(audioURL)URL.revokeObjectURL(audioURL);
+ audioURL=URL.createObjectURL(f);audio.src=audioURL;
+ setStatus('Audio ready: '+f.name+' — tap Generate & Record.');
+});
+
+generate.addEventListener('click',async()=>{
+ if(!audio.src){setStatus('Please choose an audio file first.');return}
+ try{
+  if(!audioCtx){audioCtx=new (window.AudioContext||window.webkitAudioContext)();source=audioCtx.createMediaElementSource(audio);analyser=audioCtx.createAnalyser();analyser.fftSize=256;dataArray=new Uint8Array(analyser.frequencyBinCount);source.connect(analyser);analyser.connect(audioCtx.destination)}
+  await audioCtx.resume(); audio.currentTime=0;
+  const stream=canvas.captureStream(30);
+  const audioStream=audioCtx.createMediaStreamDestination();
+  // Route the analyser output to both speakers and the recording stream.
+  analyser.connect(audioStream);
+  const combined=new MediaStream([...stream.getVideoTracks(),...audioStream.stream.getAudioTracks()]);
+  const mime=['video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus','video/webm'].find(x=>MediaRecorder.isTypeSupported(x));
+  if(!mime){setStatus('This browser cannot record video. Try Chrome on Android or desktop.');return}
+  chunks=[];recorder=new MediaRecorder(combined,{mimeType:mime,videoBitsPerSecond:5000000});
+  recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
+  recorder.onstop=()=>{
+   const blob=new Blob(chunks,{type:mime});const url=URL.createObjectURL(blob);
+   const a=document.createElement('a');a.href=url;a.download='roblox-audio-animation.webm';document.body.appendChild(a);a.click();a.remove();
+   setTimeout(()=>URL.revokeObjectURL(url),60000);
+   setStatus('Finished! Your animation video has been saved as roblox-audio-animation.webm.');
+   generate.disabled=false;stop.disabled=true;recording=false;
+  };
+  recorder.start(500);recording=true;generate.disabled=true;stop.disabled=false;
+  audio.play();setStatus('Recording animation with your audio… Keep this tab open. It will save when the audio ends.');
+  audio.onended=()=>{if(recording&&recorder?.state==='recording')recorder.stop()};
+ }catch(err){setStatus('Could not start: '+err.message+'. Try Chrome and allow audio playback.');generate.disabled=false;stop.disabled=true}
+});
+stop.addEventListener('click',()=>{if(recorder&&recorder.state==='recording')recorder.stop();audio.pause()});
+</script>
+</body>
+</html>
